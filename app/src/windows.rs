@@ -437,6 +437,7 @@ pub const TRAY_MESSAGES: &str = "tray-messages";
 pub fn open_tray_messages(icon: crate::platform::IconBox) {
     // Hovering sends this on every mouse move over the icon; an open list stays where it is
     if crate::shell::is_open(TRAY_MESSAGES) {
+        pages::tray_messages::hovered_again(icon);
         return;
     }
     open_with_args(

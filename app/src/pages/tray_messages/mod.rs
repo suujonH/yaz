@@ -14,6 +14,7 @@ use chrono::NaiveDateTime;
 use dioxus::desktop::tao::dpi::PhysicalPosition;
 use dioxus::desktop::{LogicalSize, use_window};
 use dioxus::prelude::*;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 use zulip_core::ConversationKey;
@@ -38,6 +39,20 @@ const LEAVE_DELAY: Duration = Duration::from_millis(500);
 const REFRESH: Duration = Duration::from_secs(3);
 /// Reminders about to expire: within 24 hours.
 const UPCOMING_SECONDS: i64 = 24 * 3600;
+
+thread_local! {
+    /// Where the mouse hovered the icon since the open list last looked (all windows run on the
+    /// main thread). When the system reports the icon somewhere else, each hover only gives a small
+    /// box around the cursor, so the list grows its idea of the icon with every hover.
+    static HOVERED: Cell<Option<IconBox>> = const { Cell::new(None) };
+}
+
+/// The mouse moved over the tray icon while the list is open.
+pub fn hovered_again(icon: IconBox) {
+    HOVERED.with(|hovered| {
+        hovered.set(Some(hovered.get().map_or(icon, |seen| seen.union(&icon))));
+    });
+}
 
 /// List item: a conversation with unread messages, or a message reminder.
 #[derive(Clone, Debug, PartialEq)]
@@ -247,6 +262,8 @@ fn TrayBody() -> Element {
         use_future(move || {
             let window = window.clone();
             async move {
+                HOVERED.set(None);
+                let mut icon = *anchor.peek();
                 let mut outside = Duration::ZERO;
                 // Whether the mouse has been on the list (not only on the icon)
                 let mut on_list = false;
@@ -258,7 +275,9 @@ fn TrayBody() -> Element {
                         continue;
                     };
                     let size = window.outer_size();
-                    let icon = *anchor.peek();
+                    if let Some(hovered) = HOVERED.take() {
+                        icon = icon.union(&hovered);
+                    }
                     let list = (
                         f64::from(position.x),
                         f64::from(position.y),
@@ -393,11 +412,13 @@ fn on_icon(cursor: (f64, f64), icon: IconBox, list: (f64, f64, f64, f64)) -> boo
     }
     let (top, bottom) = (icon.y, icon.y + icon.height);
     let list_bottom = list.1 + list.3;
-    if list_bottom <= top {
+    // Compared by centers: the list may overlap the icon by a few pixels (its window ends up a
+    // little larger than asked, and it is placed against the work area, not the icon)
+    if list.1 + list.3 / 2.0 < top + icon.height / 2.0 {
         // The list is above the icon (taskbar at the bottom)
-        y >= list_bottom - 1.0 && y < bottom
+        y >= (list_bottom - 1.0).min(top) && y < bottom
     } else {
-        y >= top && y <= list.1 + 1.0
+        y >= top && y <= (list.1 + 1.0).max(bottom)
     }
 }
 
@@ -427,6 +448,22 @@ mod tests {
         assert!(!on_icon((1840.0, 1050.0), icon, list));
         assert!(!on_icon((1795.0, 1050.0), icon, list));
         assert!(!on_icon((1810.0, 1081.0), icon, list));
+    }
+
+    #[test]
+    fn a_list_overlapping_the_icon_top_still_counts_the_icon() {
+        // Seen on a 1920x1080 screen: the list window came out 9 pixels taller than placed
+        let list = (1549.0, 579.0, 316.0, 413.0);
+        let icon = IconBox {
+            x: 1687.0,
+            y: 983.0,
+            width: 24.0,
+            height: 48.0,
+        };
+        assert!(on_icon((1700.0, 1008.0), icon, list));
+        assert!(on_icon((1700.0, 985.0), icon, list));
+        assert!(!on_icon((1700.0, 1031.0), icon, list));
+        assert!(!on_icon((1720.0, 1008.0), icon, list));
     }
 
     // Work area of a 1920x1080 screen with a 48 pixel taskbar at the bottom

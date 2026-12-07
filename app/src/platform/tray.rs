@@ -30,6 +30,45 @@ pub struct IconBox {
     pub height: f64,
 }
 
+/// Side of the box put around the cursor when the system reports the icon somewhere else.
+const CURSOR_BOX: f64 = 16.0;
+
+impl IconBox {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    /// The smallest box holding both.
+    pub fn union(&self, other: &IconBox) -> IconBox {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        IconBox {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    }
+
+    /// Where the hovered icon is: the box the system reports, or, when the cursor is not in it, a
+    /// small box around the cursor. In the hidden icons flyout the system reports a box elsewhere
+    /// (even on another screen), so the list would close at once as if the mouse had left the icon,
+    /// and open again on the next mouse move.
+    fn hovered(reported: IconBox, cursor: (f64, f64)) -> IconBox {
+        if reported.contains(cursor.0, cursor.1) {
+            reported
+        } else {
+            IconBox {
+                x: cursor.0 - CURSOR_BOX / 2.0,
+                y: cursor.1 - CURSOR_BOX / 2.0,
+                width: CURSOR_BOX,
+                height: CURSOR_BOX,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayEvent {
     /// Left click.
@@ -210,15 +249,20 @@ pub fn use_tray(
         // Move too: tray-icon sends Enter only once until it sees the mouse leave, and it misses
         // a leave when the mouse crossed the icon's edge with a single move, so a later visit
         // only brings Move events
-        TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. }
+        TrayIconEvent::Enter { rect, position, .. }
+        | TrayIconEvent::Move { rect, position, .. }
             if for_events.as_ref().is_some_and(Tray::is_flashing) =>
         {
-            on_event.call(TrayEvent::Hover(IconBox {
+            let reported = IconBox {
                 x: rect.position.x,
                 y: rect.position.y,
                 width: f64::from(rect.size.width),
                 height: f64::from(rect.size.height),
-            }));
+            };
+            on_event.call(TrayEvent::Hover(IconBox::hovered(
+                reported,
+                (position.x, position.y),
+            )));
         }
         _ => {}
     });
@@ -240,4 +284,24 @@ pub fn use_tray(
         }
     });
     tray
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_box_away_from_the_cursor_is_replaced_by_one_around_the_cursor() {
+        let reported = IconBox {
+            x: 3443.0,
+            y: 908.0,
+            width: 160.0,
+            height: 160.0,
+        };
+        let hovered = IconBox::hovered(reported, (1700.0, 1000.0));
+        assert!(hovered.contains(1700.0, 1000.0));
+        assert_eq!(hovered.width, CURSOR_BOX);
+        let on_it = IconBox::hovered(reported, (3500.0, 950.0));
+        assert_eq!(on_it, reported);
+    }
 }
